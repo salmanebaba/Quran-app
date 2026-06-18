@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
@@ -13,10 +12,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -63,7 +62,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.salmane.quran.ui.theme.QuranTheme
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import kotlinx.coroutines.delay
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateTo
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.foundation.combinedClickable
+
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import androidx.core.content.edit
@@ -340,6 +346,7 @@ fun HomeScreen(
 // 3. READING SCREEN (The Core)
 // ==========================================
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadingScreen(
     surahNumber: Int,
@@ -358,6 +365,7 @@ fun ReadingScreen(
 ) {
     var lastBackPressTime by remember { mutableLongStateOf(0L) }
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
 
     BackHandler {
         val currentTime = System.currentTimeMillis()
@@ -369,7 +377,24 @@ fun ReadingScreen(
         }
     }
 
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialAyahIndex)
+    val listItems = remember(ayahs) {
+        mutableListOf<Any>().apply {
+            ayahs.groupBy { it.page }.forEach { (page, pageAyahs) ->
+                add("page_$page")
+                addAll(pageAyahs)
+            }
+        }
+    }
+
+    val initialLazyIndex = remember(ayahs, initialAyahIndex, listItems) {
+        val targetAyah = ayahs.getOrNull(initialAyahIndex)
+        if (targetAyah != null) {
+            val idx = listItems.indexOf(targetAyah)
+            if (idx != -1) idx else 0
+        } else 0
+    }
+
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialLazyIndex)
 
     // Keep screen on while reading
     KeepScreenOnHandler()
@@ -380,25 +405,35 @@ fun ReadingScreen(
     // Header Info
     val firstVisibleIndex by remember { derivedStateOf { listState.firstVisibleItemIndex } }
     val layoutInfo by remember { derivedStateOf { listState.layoutInfo } }
-    val totalItems by remember { derivedStateOf { layoutInfo.totalItemsCount } }
     val visibleItemsCount by remember { derivedStateOf { layoutInfo.visibleItemsInfo.size } }
 
-    // Save position as user scrolls
-    LaunchedEffect(firstVisibleIndex) {
-        onPositionChange(firstVisibleIndex)
+
+    val currentAyahInfo by remember {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.key is Int }
+                ?.let { visibleItem ->
+                    val ayahNumber = visibleItem.key as Int
+                    val indexInAyahs = ayahs.indexOfFirst { it.number == ayahNumber }
+                    if (indexInAyahs != -1) Pair(ayahs[indexInAyahs], indexInAyahs) else null
+                }
+        }
     }
 
-    // List index = numberInSurah - 1 always (no separate Bismillah item in the list)
-    val adjustedIndex = firstVisibleIndex
-
-    val currentAyah = ayahs.getOrNull(adjustedIndex)
+    val currentAyah = currentAyahInfo?.first
+    val currentAyahIndex = currentAyahInfo?.second ?: 0
     val surahName = ayahs.firstOrNull()?.surahName ?: ""
     val currentHizbQuarter = currentAyah?.hizbQuarter ?: ayahs.firstOrNull()?.hizbQuarter ?: 0
 
-    // Notification for Hizb Quarter changes
-    var lastHizbQuarter by remember { mutableIntStateOf(currentHizbQuarter) }
+    // Save position as user scrolls (relative to ayahs list)
+    LaunchedEffect(currentAyahIndex) {
+        onPositionChange(currentAyahIndex)
+    }
+
+
+    var lastHizbQuarter by remember { mutableIntStateOf(-1) }
     LaunchedEffect(currentHizbQuarter) {
-        if (currentHizbQuarter != lastHizbQuarter && currentHizbQuarter > 0) {
+        if (lastHizbQuarter != -1 && currentHizbQuarter != lastHizbQuarter && currentHizbQuarter > 0) {
             val text = StringUtils.getHizbNotificationText(currentHizbQuarter, isEnglish)
             Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
         }
@@ -412,20 +447,31 @@ fun ReadingScreen(
 
     // --- User Interaction Detection ---
     var isUserTouching by remember { mutableStateOf(false) }
-    var scrollbarTargetIndex by remember { mutableIntStateOf(-1) }
-
-    LaunchedEffect(scrollbarTargetIndex) {
-        if (scrollbarTargetIndex >= 0) {
-            listState.scrollToItem(scrollbarTargetIndex)
-        }
-    }
+    val coroutineScope = rememberCoroutineScope()
 
     // Auto Scroll Logic
     LaunchedEffect(isAutoScrolling, scrollSpeed, isUserTouching) {
         if (isAutoScrolling && !isUserTouching) {
+
+            val pixelsPerSecond = scrollSpeed * 30f
+
             while (true) {
-                listState.scrollBy(scrollSpeed / 2f)
-                delay(40)
+                var previousValue = 0f
+                val animationState = AnimationState(initialValue = 0f)
+
+                listState.scroll {
+                    animationState.animateTo(
+                        targetValue = pixelsPerSecond,
+                        animationSpec = tween(
+                            durationMillis = 1000,
+                            easing = LinearEasing
+                        )
+                    ) {
+                        val delta = value - previousValue
+                        scrollBy(delta)
+                        previousValue = value
+                    }
+                }
             }
         }
     }
@@ -467,7 +513,7 @@ fun ReadingScreen(
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isEnglish) "Save Bookmark" else "حفظ علامة مرجعية") },
-                            onClick = { onSaveBookmark(surahName, firstVisibleIndex); showMenu = false }
+                            onClick = { onSaveBookmark(surahName, currentAyahIndex); showMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(if (isAutoScrolling) (if (isEnglish) "Stop Scroll" else "إيقاف التمرير") else (if (isEnglish) "Auto Scroll" else "تمرير تلقائي")) },
@@ -502,35 +548,66 @@ fun ReadingScreen(
         ) {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                listItems.forEach { item ->
+                    when (item) {
+                        is String -> {
+                            val pageNum = item.substringAfter("_").toIntOrNull() ?: 0
+                            stickyHeader(key = item) {
+                                PageSeparator(page = pageNum, isEnglish = isEnglish)
+                            }
+                        }
+                        is Ayah -> {
+                            item(key = item.number) {
+                                Text(
+                                    text = StringUtils.buildSingleAyahText(item.text, item.numberInSurah),
+                                    style = TextStyle(
+                                        fontSize = fontSize.sp,
+                                        lineHeight = (fontSize * 1.8).sp,
+                                        textAlign = TextAlign.Center,
+                                        textDirection = TextDirection.Rtl,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .combinedClickable(
+                                            onClick = {},
+                                            onLongClick = {
 
-                items(ayahs, key = { it.number }) { ayah ->
-                    Text(
-                        text = StringUtils.buildSingleAyahText(ayah.text, ayah.numberInSurah),
-                        style = TextStyle(
-                            fontSize = fontSize.sp,
-                            lineHeight = (fontSize * 1.8).sp,
-                            textAlign = TextAlign.Center,
-                            textDirection = TextDirection.Rtl,
-                            color = MaterialTheme.colorScheme.onBackground
-                        ),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
-                    )
+                                                val textToCopy = "${item.text}\n\n\nمن ${item.surahName}- آية (${item.numberInSurah})"
+
+                                                clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(textToCopy))
+
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isEnglish) "Verse copied!" else "تم نسخ الآية الكريمية",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        )
+                                )
+                            }
+                        }
+                    }
                 }
 
                 item(key = "footer") {
                     if (surahNumber < 114) {
                         Button(
                             onClick = { onSurahChange(surahNumber + 1) },
-                            modifier = Modifier.fillMaxWidth().padding(top = 24.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 24.dp)
                         ) { Text(if (isEnglish) "Next Surah" else "السورة التالية") }
                     }
                 }
             }
 
             // --- Scroll Indicator Line ---
+            val totalItems = listItems.size
             if (totalItems > 0 && visibleItemsCount > 0) {
                 Box(
                     modifier = Modifier
@@ -548,7 +625,8 @@ fun ReadingScreen(
                                 val height = size.height.toFloat()
                                 if (height > 0) {
                                     val ratio = (positionY / height).coerceIn(0f, 1f)
-                                    scrollbarTargetIndex = (ratio * totalItems).toInt().coerceAtMost(totalItems - 1)
+                                    val targetIdx = (ratio * totalItems).toInt().coerceAtMost(totalItems - 1)
+                                    coroutineScope.launch { listState.scrollToItem(targetIdx) }
                                 }
                             }
                         }
@@ -577,6 +655,30 @@ fun ReadingScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun PageSeparator(page: Int, isEnglish: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = RoundedCornerShape(20.dp),
+            tonalElevation = 4.dp
+        ) {
+            Text(
+                text = if (isEnglish) "Page $page" else "صفحة $page",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }
