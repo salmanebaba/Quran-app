@@ -453,7 +453,7 @@ fun ReadingScreen(
     LaunchedEffect(isAutoScrolling, scrollSpeed, isUserTouching) {
         if (isAutoScrolling && !isUserTouching) {
 
-            val pixelsPerSecond = scrollSpeed * 30f
+            val pixelsPerSecond = scrollSpeed * 15f
 
             while (true) {
                 var previousValue = 0f
@@ -916,11 +916,14 @@ fun GoToDialog(surahList: List<SurahMetadata>, onDismiss: () -> Unit, onGo: (Int
                         readOnly = true,
                         label = { Text(if (isEnglish) "Select Surah" else "اختر السورة") },
                         trailingIcon = {
-                            IconButton(onClick = { expanded = true }) {
-                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                            }
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                         },
                         modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { expanded = true }
                     )
                     DropdownMenu(
                         expanded = expanded,
