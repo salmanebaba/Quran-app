@@ -451,29 +451,26 @@ fun ReadingScreen(
 
     // Auto Scroll Logic
     LaunchedEffect(isAutoScrolling, scrollSpeed, isUserTouching) {
-        if (isAutoScrolling && !isUserTouching) {
+        if (!isAutoScrolling || isUserTouching) return@LaunchedEffect
 
-            val pixelsPerSecond = scrollSpeed * 15f
-
-            while (true) {
-                var previousValue = 0f
-                val animationState = AnimationState(initialValue = 0f)
-
-                listState.scroll {
-                    animationState.animateTo(
-                        targetValue = pixelsPerSecond,
-                        animationSpec = tween(
-                            durationMillis = 1000,
-                            easing = LinearEasing
-                        )
-                    ) {
-                        val delta = value - previousValue
-                        scrollBy(delta)
-                        previousValue = value
-                    }
+        val pixelsPerSecond = scrollSpeed * 15f
+        while (listState.canScrollForward) {
+            var previousValue = 0f
+            listState.scroll {
+                AnimationState(initialValue = 0f).animateTo(
+                    targetValue = pixelsPerSecond,
+                    animationSpec = tween(
+                        durationMillis = 1000,
+                        easing = LinearEasing
+                    )
+                ) {
+                    scrollBy(value - previousValue)
+                    previousValue = value
+                    if (!listState.canScrollForward) cancelAnimation()
                 }
             }
         }
+        isAutoScrolling = false
     }
 
     // Speed Dialog
