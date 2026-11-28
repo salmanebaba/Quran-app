@@ -186,6 +186,11 @@ class QuranViewModel(application: Application) : AndroidViewModel(application) {
         bookmarksList = BookmarkHelper.getBookmarks(getApplication())
     }
 
+    fun deleteBookmark(bookmark: Bookmark) {
+        BookmarkHelper.deleteBookmark(getApplication(), bookmark)
+        bookmarksList = BookmarkHelper.getBookmarks(getApplication())
+    }
+
     fun exitReading() {
         currentSurah = 0
         activeBookmarkTimestamp = null
